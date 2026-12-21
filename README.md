@@ -8,6 +8,25 @@
 所以这里把核心编成**纯静态 Linux/ARM 进程**塞进 APK，App 启动它、读它打印的端口和 token，
 界面全部用 API 19 能跑的 View 重写。系统里没有 WebView、没有 ExoPlayer、没有 HEVC 支持，也照样能用。
 
+## 下载即装
+
+到 [Releases](https://github.com/ershixiongdi-spec/mydouyin-tv/releases) 下 `mydouyin.apk`，或：
+
+```bash
+adb connect 10.0.6.23:5555
+adb install -r mydouyin.apk     # 包名 com.b860.tv2，应用名 MyDouyin
+```
+
+装前建议先校验，避免代理/镜像改包：
+
+```bash
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.30-box/SHA256SUMS
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.30-box/mydouyin.apk
+sha256sum -c SHA256SUMS
+```
+
+`v0.3.30-box` 的 apk：12,964,434 字节，SHA-256 `3424b07dd3b15a7abc89b86b695c32bfd89ad2249c80a652f92d3dcbc37f2eee`
+
 ## 能力
 
 - 12 个模式统一入口：抖音 / B站 / 红果短剧 / 人人视频 / YouTube / TikTok / 聚合直播 / 番茄小说 / 喜马拉雅 / TVBox 影视 / 懂片帝 / 微信读书
