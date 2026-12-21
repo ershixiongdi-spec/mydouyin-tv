@@ -30,7 +30,10 @@ app/                      Android 工程（纯 javac + d8，不用 Gradle，API 
     ImageLoader.java      封面加载
     Tls.java              内置根证书 + TLS1.2
 core-bridge/
-  tvbridged-main.go       核心的独立入口（拷进 MyDouyin 仓库的 cmd/tvbridged/）
+  tvbridged-main.go       核心的独立入口（= 上游 cmd/tvbridged/main.go 全文）
+  probe-main.go           编译探针：只 import 内部包、main 空实现，用来验证交叉编译链
+  patch-vs-upstream-v0.3.30.diff
+                          相对上游 tag v0.3.30 的**完整**改动（可直接 git apply）
 docs/
   使用说明.md             实测状态、踩过的坑、排障
 ```
@@ -40,7 +43,9 @@ docs/
 1. 核心（在 MyDouyin 仓库里，交叉编译成 static musl）：
 
 ```bash
-mkdir -p cmd/tvbridged && cp <this repo>/core-bridge/tvbridged-main.go cmd/tvbridged/main.go
+git clone https://github.com/margbug01/MyDouyin && cd MyDouyin
+git checkout v0.3.30
+git apply <this repo>/core-bridge/patch-vs-upstream-v0.3.30.diff   # 只新增 2 个文件，不改上游任何代码
 CGO_ENABLED=1 GOOS=linux GOARCH=arm GOARM=7 \
 CC="zig cc -target arm-linux-musleabihf" \
 go build -trimpath -ldflags "-s -w -linkmode external -extldflags -static" -o tvbridged ./cmd/tvbridged
@@ -71,3 +76,8 @@ pwsh -File app/build-local.ps1
 
 本仓库只包含"让老盒子能跑"的那部分胶水代码（Java 界面 + 核心入口 + 构建脚本），
 平台解析逻辑全部来自上游 MyDouyin，本身不含任何内容源，仅供学习研究。
+
+**改动范围（重要）**：相对上游 `margbug01/MyDouyin` 的 tag `v0.3.30`，核心侧**只新增了 2 个文件、
+没有修改任何上游代码**——`cmd/tvbridged/main.go`（独立进程入口）和 `cmd/probe/main.go`（编译探针）。
+完整改动见 `core-bridge/patch-vs-upstream-v0.3.30.diff`，已在干净的 v0.3.30 源码上 `git apply --check` 验证通过。
+`go.mod` 也不需要改：`golang.org/x/crypto/x509roots/fallback` 上游本来就依赖。
