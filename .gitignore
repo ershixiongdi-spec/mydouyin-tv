@@ -1,0 +1,16 @@
+# 构建产物
+build/
+*.apk
+*.keystore
+*.jks
+*.idsig
+
+# 核心二进制（约 32MB，构建时从 MyDouyin 仓库编出来）
+app/assets/tvbridged
+
+# 编辑器 / 系统
+.vs/
+.idea/
+*.user
+.DS_Store
+Thumbs.db
