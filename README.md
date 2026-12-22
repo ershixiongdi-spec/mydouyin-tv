@@ -20,15 +20,16 @@ adb install -r mydouyin.apk     # 包名 com.b860.tv2，应用名 MyDouyin
 装前建议先校验，避免代理/镜像改包：
 
 ```bash
-curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.30-box/SHA256SUMS
-curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.30-box/mydouyin.apk
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.31-box/SHA256SUMS
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.31-box/mydouyin.apk
 sha256sum -c SHA256SUMS
 ```
 
-`v0.3.30-box` 的 apk：12,968,530 字节，SHA-256 `4340c7276af7c87032a74993f52a59bbcd65aab04588bba4dad5be56bb937d16`
+`v0.3.31-box` 的 apk：12,972,626 字节，SHA-256 `e0d6480ca805d4259a3be0f59327e005c17b940029d2dbe1f0fad0dc1d03d44c`
 
-> 该版本重点修了遥控器：顶部栏目原先**左右键选不到**（数据回包抢焦点、栏目重建丢焦点、栏目无聚焦高亮、焦点落在网格容器上），
-> 现在顶部导航由 Activity 自管状态机 + 自绘高亮，12 个平台逐个实测通过。详见 `docs/使用说明.md`。
+> 本版两处改动：① 遥控器左右键选不到顶部栏目（数据回包抢焦点、栏目重建丢焦点、栏目无聚焦高亮、焦点落在网格容器上），
+> 现在顶部导航由 Activity 自管状态机 + 自绘高亮，12 个平台逐个实测通过；② **换网络后所有平台都刷不出来**（核心只认 `/system/etc/resolv.conf`，
+> 里面是旧网络的 DNS），新增 `DnsSync` 冷启动 + 网络变化时自动重写该文件并带公共 DNS 兜底。详见 `docs/使用说明.md`。
 
 ## 遥控器操作
 

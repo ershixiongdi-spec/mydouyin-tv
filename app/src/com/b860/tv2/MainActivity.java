@@ -2,8 +2,12 @@ package com.b860.tv2;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.net.ConnectivityManager;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.StateListDrawable;
@@ -38,6 +42,9 @@ public class MainActivity extends Activity {
     private static final int MUTED = 0xFFBDB9CB;
 
     private final Handler ui = new Handler();
+
+    /** 网络变化监听：同步 DNS 后自动重刷当前栏目 */
+    private BroadcastReceiver netRx;
 
     private LinearLayout root;
     private HorizontalScrollView tabScroll;
@@ -83,10 +90,34 @@ public class MainActivity extends Activity {
         // 让 DecorView 可触摸聚焦并抢一次焦点，保证方向键走的是真焦点。
         getWindow().getDecorView().setFocusableInTouchMode(true);
         getWindow().getDecorView().requestFocus();
+        // 换网络后系统只更新 net.dns1，核心认的 /etc/resolv.conf 还是旧 DNS，
+        // 结果就是"能打开、一个平台都刷不出来"。这里跟着网络变化同步。
+        netRx = new BroadcastReceiver() {
+            @Override
+            public void onReceive(Context c, Intent i) {
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        DnsSync.sync(getApplicationContext());
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (chIdx >= 0) loadFeed(true);
+                            }
+                        });
+                    }
+                }, "dns").start();
+            }
+        };
+        try {
+            registerReceiver(netRx, new IntentFilter(ConnectivityManager.CONNECTIVITY_ACTION));
+        } catch (Throwable ignore) {
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
+                    DnsSync.sync(getApplicationContext());
                     Bridge.ensure(getApplicationContext());
                     loadModes();
                 } catch (final Throwable t) {
@@ -94,6 +125,18 @@ public class MainActivity extends Activity {
                 }
             }
         }, "boot").start();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (netRx != null) {
+            try {
+                unregisterReceiver(netRx);
+            } catch (Throwable ignore) {
+            }
+            netRx = null;
+        }
+        super.onDestroy();
     }
 
     // ---------- UI ----------
@@ -606,7 +649,9 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             loading = false;
-                            status.setText("加载失败：" + brief(t));
+                            String msg = "加载失败：" + brief(t);
+                            if (!DnsSync.lastOk) msg += "（" + DnsSync.hint() + "）";
+                            status.setText(msg);
                         }
                     });
                 }
