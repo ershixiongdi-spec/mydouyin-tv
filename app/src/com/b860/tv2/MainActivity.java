@@ -53,6 +53,16 @@ public class MainActivity extends Activity {
 
     private int modeIdx = -1;
     private int chIdx = -1;
+    /** 当前平台主题色，栏目焦点态用 */
+    private int accent = 0xFFFF769A;
+    /**
+     * 顶部行自己管导航：headMode=true 时方向键由 Activity 直接路由，
+     * 不再依赖系统 focus search —— 4.4 上这套 focus search 在弹窗关闭、
+     * 列表重建之后经常把焦点丢在 GridView 容器上，遥控器就"失灵"了。
+     */
+    private boolean headMode = true;
+    /** -1 = 平台按钮；>=0 = 栏目下标 */
+    private int headIdx = -1;
     private String cursor = "";
     private boolean loading;
     private boolean hasMore;
@@ -69,6 +79,10 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         buildUi();
+        // 4.4 的盒子很容易"卡在触摸模式"：焦点会落到 GridView 容器上，方向键全废。
+        // 让 DecorView 可触摸聚焦并抢一次焦点，保证方向键走的是真焦点。
+        getWindow().getDecorView().setFocusableInTouchMode(true);
+        getWindow().getDecorView().requestFocus();
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -110,6 +124,9 @@ public class MainActivity extends Activity {
 
         tabScroll = new HorizontalScrollView(this);
         tabScroll.setHorizontalScrollBarEnabled(false);
+        // 滚动容器自己不吃焦点、也不吞方向键：左右键必须交给栏目项处理
+        tabScroll.setFocusable(false);
+        tabScroll.setFocusableInTouchMode(false);
         LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         tp.leftMargin = dp(16);
@@ -157,10 +174,23 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         setContentView(root);
+        paintHead();
+    }
+
+    /* 诊断开关：默认开着，便于在盒子上 adb logcat -s TV2UI:* 追遥控器/焦点问题；不想看日志就改 false */
+    static final boolean DBG = true;
+
+    private static void L(String s) {
+        if (DBG) android.util.Log.d("TV2UI", s);
     }
 
     private void renderTabs() {
+        int keep = headIdx;
         tabRow.removeAllViews();
+        if (channels.isEmpty()) {
+            paintHead();
+            return;
+        }
         for (int i = 0; i < channels.size(); i++) {
             final int index = i;
             Channel ch = channels.get(i);
@@ -168,13 +198,21 @@ public class MainActivity extends Activity {
             tv.setText(ch.title);
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
             tv.setPadding(dp(14), dp(8), dp(14), dp(8));
-            tv.setTextColor(i == chIdx ? 0xFF0D0D13 : TEXT);
-            tv.setBackgroundDrawable(i == chIdx ? tabBackground(TEXT) : tabBackground(0x00000000));
             tv.setFocusable(true);
+            tv.setClickable(true);
             tv.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
+                    headMode = true;
+                    headIdx = index;
                     selectChannel(index);
+                }
+            });
+            tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean has) {
+                    // 只负责把焦点滚进可视区；headIdx 由我们自己的状态机维护，没人能改它
+                    if (has) centerTab(v);
                 }
             });
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -182,10 +220,193 @@ public class MainActivity extends Activity {
             lp.rightMargin = dp(8);
             tabRow.addView(tv, lp);
         }
+        headIdx = Math.max(-1, Math.min(keep, tabRow.getChildCount() - 1));
+        paintHead();
+        L("renderTabs n=" + tabRow.getChildCount() + " chIdx=" + chIdx + " headIdx=" + headIdx
+                + " headMode=" + headMode);
+        if (headMode) {
+            tabRow.post(new Runnable() {
+                @Override
+                public void run() {
+                    focusHead();
+                }
+            });
+        }
+    }
+
+    /**
+     * 顶部行的"焦点"完全由我们自己画：headIdx 指着谁，谁就是主题色实底。
+     * 不依赖系统的 state_focused —— 因为系统焦点在 4.4 上不一定会落到这个 View 上。
+     */
+    private void paintHead() {
+        if (grid != null) {
+            if (headMode) {
+                // 顶部模式下把网格彻底关掉：既不吃焦点，也不让格子抢焦点。
+                // 否则弹窗关闭后系统会把焦点塞给 GridView/第一个格子，和我们的高亮打架。
+                grid.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+                grid.setFocusable(false);
+                grid.clearFocus();
+                grid.clearChoices();
+            } else {
+                grid.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+                grid.setFocusable(true);
+            }
+        }
+        for (int i = 0; i < tabRow.getChildCount(); i++) {
+            TextView tv = (TextView) tabRow.getChildAt(i);
+            boolean focused = headMode && i == headIdx;
+            boolean selected = i == chIdx;
+            tv.setBackgroundDrawable(tabChip(focused ? accent : (selected ? TEXT : 0x00000000)));
+            tv.setTextColor(focused || selected ? BG : TEXT);
+            // 同步给无障碍/自动化层，方便外部核对"当前是哪一栏"
+            tv.setSelected(selected);
+        }
+        if (modeBtn != null) {
+            boolean onBtn = headMode && headIdx < 0;
+            modeBtn.setBackgroundDrawable(tabChip(onBtn ? accent : PANEL, !onBtn));
+            modeBtn.setTextColor(onBtn ? BG : TEXT);
+        }
+    }
+
+    /** 圆角胶囊底；outline=true 时带主题色描边 */
+    private android.graphics.drawable.Drawable tabChip(int color) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(18));
+        return d;
+    }
+
+    private android.graphics.drawable.Drawable tabChip(int color, boolean outline) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(color);
+        d.setCornerRadius(dp(18));
+        if (outline) d.setStroke(dp(2), accent);
+        return d;
+    }
+
+    /** 把系统焦点摆到 headIdx 对应的控件上（纯视觉/滚动用途，导航不依赖它） */
+    private void focusHead() {
+        final View target;
+        if (headIdx < 0) {
+            target = modeBtn;
+        } else {
+            target = tabRow.getChildAt(headIdx);
+        }
+        if (target == null) return;
+        target.requestFocus();
+        if (headIdx >= 0) centerTab(target);
+        // 刚关掉的弹窗 / 刚重建的列表会让第一次 requestFocus 落空，补两次。
+        final int snapshot = headIdx;
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (headMode && headIdx == snapshot && !target.hasFocus()) {
+                    target.requestFocus();
+                }
+            }
+        }, 250);
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (headMode && headIdx == snapshot && !target.hasFocus()) {
+                    target.requestFocus();
+                }
+            }
+        }, 700);
+    }
+
+    private void centerTab(View v) {
+        int target = v.getLeft() - (tabScroll.getWidth() - v.getWidth()) / 2;
+        if (target < 0) target = 0;
+        tabScroll.smoothScrollTo(target, 0);
+    }
+
+    /** 顶部行按键：完全自管，返回 true 表示已消费 */
+    private boolean handleHeadKey(int code) {
+        int n = tabRow.getChildCount();
+        if (n == 0) {
+            if (code == KeyEvent.KEYCODE_DPAD_DOWN || code == KeyEvent.KEYCODE_DPAD_CENTER) {
+                return false;
+            }
+            return false;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            if (headIdx > -1) {
+                headIdx--;
+                paintHead();
+                focusHead();
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            if (headIdx < n - 1) {
+                headIdx++;
+                paintHead();
+                focusHead();
+            } else {
+                headMode = false;
+                paintHead();
+                focusGrid(grid.getSelectedItemPosition() < 0 ? 0 : grid.getSelectedItemPosition());
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (cards.isEmpty()) return true;      // 没内容就留在顶部，别把焦点丢进空网格
+            headMode = false;
+            paintHead();
+            focusGrid(grid.getSelectedItemPosition() < 0 ? 0 : grid.getSelectedItemPosition());
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            if (headIdx < 0) {
+                showModeMenu();
+            } else {
+                selectChannel(headIdx);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /** 焦点进网格第 pos 格；格子拿不到焦点时退回容器，至少方向键能动 */
+    private void focusGrid(final int pos) {
+        if (cards.isEmpty()) {
+            headMode = true;
+            paintHead();
+            return;
+        }
+        final int p = Math.max(0, Math.min(pos, cards.size() - 1));
+        headMode = false;
+        grid.setSelection(p);
+        grid.requestFocus();
+        grid.post(new Runnable() {
+            @Override
+            public void run() {
+                int idx = p - grid.getFirstVisiblePosition();
+                View cell = grid.getChildAt(idx);
+                if (cell != null) cell.requestFocus();
+            }
+        });
+    }
+
+    /** 焦点所在格子的位置；焦点不在网格里返回 -1 */
+    private int focusedGridPos() {
+        View f = getCurrentFocus();
+        if (f == null || f == grid) return -1;
+        return grid.getPositionForView(f);
     }
 
     private void selectChannel(int index) {
-        if (index == chIdx) return;
+        if (index < 0 || index >= channels.size()) return;
+        L("selectChannel index=" + index + " chIdx=" + chIdx);
+        headMode = true;
+        headIdx = index;
+        if (index == chIdx) {
+            paintHead();
+            focusHead();
+            return;
+        }
         chIdx = index;
         renderTabs();
         cards.clear();
@@ -195,17 +416,10 @@ public class MainActivity extends Activity {
         loadFeed(true);
     }
 
-    private android.graphics.drawable.Drawable tabBackground(int color) {
-        GradientDrawable d = new GradientDrawable();
-        d.setColor(color);
-        d.setCornerRadius(dp(18));
-        return d;
-    }
-
-    private android.graphics.drawable.Drawable actionBackground(final int accent) {
+    private android.graphics.drawable.Drawable actionBackground(final int accentColor) {
         StateListDrawable s = new StateListDrawable();
         GradientDrawable focused = new GradientDrawable();
-        focused.setColor(accent);
+        focused.setColor(accentColor);
         focused.setCornerRadius(dp(20));
         GradientDrawable normal = new GradientDrawable();
         normal.setColor(PANEL);
@@ -251,10 +465,14 @@ public class MainActivity extends Activity {
         final ModeItem m = modes.get(index);
         modeBtn.setText(m.label + "  ▾");
         try {
-            modeBtn.setBackgroundDrawable(actionBackground(Color.parseColor("#" + m.accent)));
+            accent = Color.parseColor("#" + m.accent);
+            modeBtn.setBackgroundDrawable(actionBackground(accent));
             modeBtn.setTextColor(TEXT);
         } catch (Throwable ignored) {
         }
+        headMode = true;
+        headIdx = -1;
+        paintHead();
         modeBtn.requestFocus();
         channels.clear();
         chIdx = -1;
@@ -280,6 +498,9 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             chIdx = channels.isEmpty() ? -1 : 0;
+                            // 换平台后把"我们自己的焦点"放在第一栏上，导航立刻可用
+                            headMode = true;
+                            headIdx = chIdx;
                             renderTabs();
                             cursor = "";
                             hasMore = true;
@@ -370,10 +591,14 @@ public class MainActivity extends Activity {
                             loading = false;
                             status.setText(cards.isEmpty() ? "这个栏目暂时没有内容"
                                     : "共 " + cards.size() + " 项" + (hasMore ? "，继续下拉加载更多" : ""));
-                            if (!cards.isEmpty() && grid.getSelectedItemPosition() < 0) {
-                                grid.requestFocus();
-                                grid.setSelection(0);
+                            // 头部模式下绝不抢焦点：用户正在按左右键挑栏目时，
+                            // 数据回来把焦点踹进网格就是这个 bug 的根源
+                            if (!cards.isEmpty() && !headMode && !grid.hasFocus()
+                                    && focusedGridPos() < 0) {
+                                focusGrid(0);
                             }
+                            L("feed done cards=" + cards.size() + " headMode=" + headMode
+                                    + " chIdx=" + chIdx + " headIdx=" + headIdx);
                         }
                     });
                 } catch (final Throwable t) {
@@ -577,15 +802,78 @@ public class MainActivity extends Activity {
         return (int) (v * getResources().getDisplayMetrics().density);
     }
 
+    /**
+     * 顶部行的方向键全部在这里拦：headMode 为真时不需要系统焦点配合，
+     * 所以弹窗关闭、列表重建、焦点丢失都不会再把遥控器"弄死"。
+     */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (e.getAction() == KeyEvent.ACTION_DOWN && headMode) {
+            int code = e.getKeyCode();
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER
+                    || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                L("head key " + code + " headIdx=" + headIdx + " chIdx=" + chIdx + " n=" + tabRow.getChildCount());
+                if (handleHeadKey(code)) return true;
+            }
+        } else if (e.getAction() == KeyEvent.ACTION_DOWN) {
+            L("grid key " + e.getKeyCode() + " headMode=" + headMode);
+        }
+        return super.dispatchKeyEvent(e);
+    }
+
+    /** 从网格回到顶部（当前选中栏目），平时按上键/返回键都走这里 */
+    private void enterHead() {
+        if (tabRow.getChildCount() == 0) return;
+        headMode = true;
+        headIdx = chIdx >= 0 ? chIdx : 0;
+        paintHead();
+        focusHead();
+    }
+
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_BACK) {
-            if (grid.hasFocus() && modeBtn != null) {
-                modeBtn.requestFocus();
+        if (!headMode) {
+            if (code == KeyEvent.KEYCODE_BACK) {
+                enterHead();
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                int pos = focusedGridPos();
+                View cur = getCurrentFocus();
+                boolean topRow = pos >= 0 && pos < grid.getNumColumns()
+                        && grid.getFirstVisiblePosition() == 0;
+                if (topRow || cur == grid || cur == null) {
+                    enterHead();
+                    return true;
+                }
+            }
+        } else if (code == KeyEvent.KEYCODE_BACK) {
+            // 顶部行里按返回：先退回平台按钮，再按才退出
+            if (headIdx > -1) {
+                headIdx = -1;
+                paintHead();
+                focusHead();
                 return true;
             }
         }
         return super.onKeyDown(code, e);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || !headMode) return;
+        paintHead();
+        final int target = headIdx;
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (headMode && headIdx == target) focusHead();
+            }
+        }, 150);
     }
 
     // ---------- 网格 ----------
