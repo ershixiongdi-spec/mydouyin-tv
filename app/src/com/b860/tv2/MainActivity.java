@@ -31,7 +31,11 @@ import android.widget.TextView;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.List;
 
 /** 照 MyDouyin TV 的信息架构：平台 ▾ / 平台内栏目 / 卡片网格 / 选集 / 播放 */
 public class MainActivity extends Activity {
@@ -89,6 +93,29 @@ public class MainActivity extends Activity {
     static final class Channel {
         String id, title, kind, filter;
     }
+
+    /**
+     * 影视（TVBox）自带的片源订阅。
+     * 原项目的 /api/v1/modes/tvbox/detail 只要没有片源就直接 409 need_source：
+     * 「还没有添加片源：先在「片源」里添加一个 TVBox 订阅」——
+     * 盒子只有遥控器，让人手打订阅地址不现实，所以这里内置几个公开源自动补齐。
+     */
+    private static final String[][] DEFAULT_TV_SOURCES = {
+            {"内置片源（无尽/百度/非凡/魔都）", "@builtin"},
+    };
+    /** 正在补片源，别并发重复加 */
+    private volatile boolean sourceBusy = false;
+    /** 本次进程里已经校验过影视片源 */
+    private boolean tvChecked = false;
+    /**
+     * 影视片源站点全是 CF 类 WAF：默认的 okhttp UA 会被直接掐连接
+     * （实测同一地址 curl/Go 用 okhttp UA 秒断，换 Chrome UA 就 200），
+     * 所以订阅里显式带上浏览器 UA，核心会按订阅的 UA 发请求。
+     */
+    private static final String TV_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            + "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+    /** feed 因 need_source 自动补过片源了，别再循环 */
+    private boolean feedRetried = false;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -700,8 +727,24 @@ public class MainActivity extends Activity {
             status.setText("该平台没有栏目");
             return;
         }
+        // 进影视先把片源校正成内置的（旧的公开订阅站点在这条网络里已经打不开）
+        if (isTvMode() && !tvChecked) {
+            tvChecked = true;
+            ensureTvSource(new Runnable() {
+                @Override
+                public void run() {
+                    loadFeed(reset);
+                }
+            });
+            return;
+        }
         loading = true;
         final Channel ch = channels.get(chIdx);
+        // 影视的「片源」栏不是节目列表，是订阅管理（原来的项目里这就是 /api/v1/tvbox/sources）
+        if ("sources".equals(ch.kind) || "sources".equals(ch.id)) {
+            loadSources(ch, reset);
+            return;
+        }
         final String chId = ch.id;
         final String cur = reset ? "" : cursor;
         if (reset) {
@@ -718,7 +761,26 @@ public class MainActivity extends Activity {
                     JSONObject o = new JSONObject(Bridge.get(path));
                     JSONObject err = o.optJSONObject("error");
                     if (err != null) {
+                        final String code = err.optString("code", "");
                         final String msg = err.optString("message", err.optString("code", "未知错误"));
+                        if (!feedRetried && "need_source".equals(code)) {
+                            // 影视没片源：自动补一个再重刷，别让用户卡在"需要额外条件"上
+                            feedRetried = true;
+                            ui.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    loading = false;
+                                    ensureTvSource(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            loadFeed(true);
+                                            feedRetried = false;
+                                        }
+                                    });
+                                }
+                            });
+                            return;
+                        }
                         ui.post(new Runnable() {
                             @Override
                             public void run() {
@@ -794,7 +856,196 @@ public class MainActivity extends Activity {
         }, "feed").start();
     }
 
+    /**
+     * 影视「片源」栏：列出已添加的订阅 + 内置推荐订阅。
+     * 用确定键点一条 = 添加（或切到）它，不用打字。
+     */
+    private void loadSources(final Channel ch, final boolean reset) {
+        if (reset) {
+            cards.clear();
+            adapter.notifyDataSetChanged();
+        }
+        status.setText("读取片源…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final ArrayList<Card> got = new ArrayList<Card>();
+                String note = "";
+                try {
+                    JSONObject o = new JSONObject(Bridge.get("/api/v1/tvbox/sources"));
+                    JSONObject err = o.optJSONObject("error");
+                    if (err != null) note = err.optString("message", "读取片源失败");
+                    final String active = o.optString("activeSubId", "");
+                    JSONArray subs = o.optJSONArray("subscriptions");
+                    ArrayList<String> have = new ArrayList<String>();
+                    for (int i = 0; subs != null && i < subs.length(); i++) {
+                        JSONObject s = subs.getJSONObject(i);
+                        String sid = s.optString("id", "");
+                        String url = s.optString("url", "");
+                        have.add(url);
+                        Card c = new Card();
+                        c.mode = "tvbox";
+                        c.id = "src:" + sid;
+                        c.title = s.optString("name", "片源") + (sid.equals(active) ? "  ✓ 使用中" : "");
+                        c.subtitle = url;
+                        got.add(c);
+                    }
+                    for (String[] d : DEFAULT_TV_SOURCES) {
+                        String target = d[1];
+                        if ("@builtin".equals(target)) {
+                            try {
+                                target = writeBuiltinTvSources();
+                            } catch (Throwable t) {
+                                L("builtin tv write fail " + t);
+                                continue;
+                            }
+                        }
+                        if (have.contains(target)) continue;
+                        Card c = new Card();
+                        c.mode = "tvbox";
+                        c.id = "add:" + target;
+                        c.title = "＋ " + d[0];
+                        c.subtitle = "按确定键添加这条片源";
+                        got.add(c);
+                    }
+                    JSONArray sites = o.optJSONArray("sites");
+                    if (sites != null && sites.length() > 0 && note.length() == 0) {
+                        note = "可用站点 " + sites.length() + " 个";
+                    }
+                } catch (final Throwable t) {
+                    note = "读取片源失败：" + brief(t);
+                }
+                final String msg = note;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        cards.addAll(got);
+                        adapter.notifyDataSetChanged();
+                        loading = false;
+                        hasMore = false;
+                        cursor = "";
+                        status.setText(cards.isEmpty()
+                                ? (msg.length() > 0 ? msg : "还没有片源，按确定键添加上面推荐的订阅")
+                                : "共 " + cards.size() + " 条" + (msg.length() > 0 ? "，" + msg : ""));
+                        if (!cards.isEmpty() && !headMode && !grid.hasFocus() && focusedGridPos() < 0) {
+                            focusGrid(0);
+                        }
+                        L("sources done cards=" + cards.size() + " " + msg);
+                    }
+                });
+            }
+        }, "tvsrc-list").start();
+    }
+
+    private boolean isTvMode() {
+        return modeIdx >= 0 && "tvbox".equals(modes.get(modeIdx).id);
+    }
+
+    /**
+     * 把 assets/tvsources.json 落到私有目录，返回它的绝对路径。
+     * 核心支持「非 http 地址」的订阅，所以片源可以完全内置，不依赖任何在线配置：
+     * 0827 那类公开配置里的站点在这条网络里基本都打不开（DNS 被拦/站点已停）。
+     * 每次启动都重写一遍，升级 App 后站点列表自动跟着换。
+     */
+    private String writeBuiltinTvSources() throws Exception {
+        File f = new File(getFilesDir(), "tvsources.json");
+        InputStream is = getAssets().open("tvsources.json");
+        FileOutputStream fos = new FileOutputStream(f);
+        byte[] buf = new byte[16 * 1024];
+        int n;
+        while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+        fos.close();
+        is.close();
+        return f.getAbsolutePath();
+    }
+
+    /**
+     * 影视没有片源时自动补一个默认订阅，补完再执行 then（一定会回到 UI 线程）。
+     * 已经订阅过就直接回调，不打扰用户。
+     */
+    private void ensureTvSource(final Runnable then) {
+        if (!isTvMode()) {
+            if (then != null) ui.post(then);
+            return;
+        }
+        if (sourceBusy) {
+            if (then != null) ui.post(then);
+            return;
+        }
+        sourceBusy = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean added = false;
+                boolean hasBuiltin = false;
+                List<String> oldIds = new ArrayList<String>();
+                String path = null;
+                try {
+                    path = writeBuiltinTvSources();
+                } catch (Throwable t) {
+                    L("builtin tv write fail " + t);
+                }
+                try {
+                    JSONObject o = new JSONObject(Bridge.get("/api/v1/tvbox/sources"));
+                    JSONArray subs = o.optJSONArray("subscriptions");
+                    if (subs != null) {
+                        for (int i = 0; i < subs.length(); i++) {
+                            JSONObject s = subs.optJSONObject(i);
+                            if (s == null) continue;
+                            if (path != null && path.equals(s.optString("url", ""))) hasBuiltin = true;
+                            String id = s.optString("id", "");
+                            if (id.length() > 0) oldIds.add(id);
+                        }
+                    }
+                } catch (Throwable t) {
+                    L("sources query fail " + t);
+                }
+                // 没有内置片源（或还挂着失效的外部订阅）→ 换成内置的
+                if (!hasBuiltin && path != null) {
+                    try {
+                        JSONObject body = new JSONObject();
+                        body.put("kind", "sub");
+                        body.put("name", DEFAULT_TV_SOURCES[0][0]);
+                        body.put("url", path);
+                        Bridge.post("/api/v1/tvbox/sources", body.toString());
+                        added = true;
+                        L("tv source added builtin");
+                    } catch (Throwable t) {
+                        L("tv source fail builtin -> " + t);
+                    }
+                    if (added) {
+                        // 清掉失效的旧订阅（0827 那批站点在这个网络里已经打不开）
+                        for (String id : oldIds) {
+                            try {
+                                Bridge.delete("/api/v1/tvbox/sources/" + enc(id));
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                }
+                final boolean ok = added;
+                sourceBusy = false;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) status.setText("已自动添加片源：" + DEFAULT_TV_SOURCES[0][0]);
+                        if (then != null) then.run();
+                    }
+                });
+            }
+        }, "tvsrc").start();
+    }
+
     private void openCard(final Card card) {
+        openCard(card, false);
+    }
+
+    private void openCard(final Card card, final boolean retried) {
+        // 片源栏里的条目不是影片，而是"添加/启用订阅"
+        if (card.id.startsWith("add:") || card.id.startsWith("src:")) {
+            applySourceCard(card);
+            return;
+        }
         status.setText("打开 " + card.title + " …");
         new Thread(new Runnable() {
             @Override
@@ -802,6 +1053,33 @@ public class MainActivity extends Activity {
                 try {
                     String json = Bridge.get("/api/v1/modes/" + card.mode + "/detail?id=" + enc(card.id));
                     final JSONObject o = new JSONObject(json);
+                    JSONObject err = o.optJSONObject("error");
+                    if (err != null) {
+                        final String code = err.optString("code", "");
+                        final String msg = err.optString("message", code);
+                        if (!retried && "need_source".equals(code)) {
+                            // 影视还没片源：自动补一个再重试，用户不用去「片源」里手填地址
+                            ui.post(new Runnable() {
+                                @Override
+                                public void run() {
+                                    ensureTvSource(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            openCard(card, true);
+                                        }
+                                    });
+                                }
+                            });
+                            return;
+                        }
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                status.setText("打开失败：" + msg);
+                            }
+                        });
+                        return;
+                    }
                     ui.post(new Runnable() {
                         @Override
                         public void run() {
@@ -818,6 +1096,54 @@ public class MainActivity extends Activity {
                 }
             }
         }, "detail").start();
+    }
+
+    /** 片源栏：add:url = 添加订阅；src:id = 切到这条订阅 */
+    private void applySourceCard(final Card card) {
+        final boolean add = card.id.startsWith("add:");
+        final String key = card.id.substring(4);
+        status.setText(add ? "添加片源…" : "切换片源…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String msg;
+                try {
+                    if (add) {
+                        String name = key;
+                        for (String[] s : DEFAULT_TV_SOURCES) {
+                            if (s[1].equals(key)) name = s[0];
+                        }
+                        if (name.endsWith("tvsources.json")) name = DEFAULT_TV_SOURCES[0][0];
+                        JSONObject body = new JSONObject();
+                        body.put("kind", "sub");
+                        body.put("name", name);
+                        body.put("url", key);
+                        body.put("userAgent", TV_UA);
+                        Bridge.post("/api/v1/tvbox/sources", body.toString());
+                        msg = "已添加片源：" + name;
+                    } else {
+                        Bridge.post("/api/v1/tvbox/sources/" + enc(key) + "/activate", "{}");
+                        msg = "已切换片源";
+                    }
+                } catch (final Throwable t) {
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            status.setText("片源操作失败：" + brief(t));
+                        }
+                    });
+                    return;
+                }
+                final String done = msg;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        status.setText(done);
+                        loadFeed(true);
+                    }
+                });
+            }
+        }, "tvsrc2").start();
     }
 
     /** 有分集就弹选集，没有就直接播 */
@@ -902,6 +1228,10 @@ public class MainActivity extends Activity {
     }
 
     private void play(final String id, final String routeId, final int episodeIndex) {
+        play(id, routeId, episodeIndex, false);
+    }
+
+    private void play(final String id, final String routeId, final int episodeIndex, final boolean retried) {
         status.setText("获取播放地址…");
         new Thread(new Runnable() {
             @Override
@@ -915,8 +1245,27 @@ public class MainActivity extends Activity {
                     if (episodeIndex > 0) body.put("episodeIndex", episodeIndex);
                     String json = Bridge.post("/api/v1/play", body.toString());
                     final JSONObject o = new JSONObject(json);
+                    JSONObject err = o.optJSONObject("error");
+                    if (err != null && !retried && "need_source".equals(err.optString("code", ""))) {
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                ensureTvSource(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        play(id, routeId, episodeIndex, true);
+                                    }
+                                });
+                            }
+                        });
+                        return;
+                    }
                     final String url = o.optString("streamUrl", "");
-                    if (url.length() == 0) throw new Exception(o.optString("message", "没有播放地址"));
+                    if (url.length() == 0) {
+                        String why = err != null ? err.optString("message", "没有播放地址")
+                                : o.optString("message", "没有播放地址");
+                        throw new Exception(why);
+                    }
                     ui.post(new Runnable() {
                         @Override
                         public void run() {

@@ -45,6 +45,17 @@ public final class Bridge {
         Map<String, String> env = pb.environment();
         env.put("HOME", data.getAbsolutePath());
         env.put("TMPDIR", cache.getAbsolutePath());
+        // 4.4 自带根证书库太旧（Let's Encrypt 之类直接校验不过），
+        // 影视的片源站点几乎全是 https，这里把 APK 里的 Mozilla 根证书喂给 Go 核心。
+        // Go 的 x509 会优先读 SSL_CERT_FILE，不认 Android 那套 cacerts 目录。
+        File ca = caFile(appCtx);
+        if (ca != null) {
+            env.put("SSL_CERT_FILE", ca.getAbsolutePath());
+            Log.i(TAG, "core CA " + ca.getAbsolutePath());
+        }
+        // 这条网络上的中间设备会把 HTTP/2 帧搞坏（影视片源站点报
+        // stream error: stream ID 1; PROTOCOL_ERROR），强制走 HTTP/1.1。
+        env.put("GODEBUG", "http2client=0");
         pb.redirectErrorStream(true);
         proc = pb.start();
         final BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream(), "UTF-8"));
@@ -56,7 +67,7 @@ public final class Bridge {
                 JSONObject o = new JSONObject(line.substring(7));
                 base = o.getString("apiBaseUrl");
                 token = o.getString("token");
-                Log.i(TAG, "core ready " + base);
+                Log.i(TAG, "core ready " + base + " token=" + token);
                 break;
             }
             Log.i(TAG, "core: " + line);
@@ -98,6 +109,25 @@ public final class Bridge {
         return bin;
     }
 
+    /** 把 assets/cacert.pem 落到私有目录，返回给核心用的路径；失败返回 null */
+    private static File caFile(Context ctx) {
+        File ca = new File(ctx.getFilesDir(), "cacert.pem");
+        try {
+            if (ca.exists() && ca.length() > 64 * 1024) return ca;
+            InputStream is = ctx.getAssets().open("cacert.pem");
+            FileOutputStream fos = new FileOutputStream(ca);
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+            fos.close();
+            is.close();
+            return ca;
+        } catch (Throwable t) {
+            Log.w(TAG, "ca extract failed: " + t);
+            return ca.exists() ? ca : null;
+        }
+    }
+
     private static byte[] readAll(File f) throws Exception {
         InputStream is = new java.io.FileInputStream(f);
         java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
@@ -118,6 +148,12 @@ public final class Bridge {
         ensureIfNeeded();
         String url = base + path + (path.contains("?") ? "&" : "?") + "token=" + token;
         return request("POST", url, body);
+    }
+
+    public static String delete(String path) throws Exception {
+        ensureIfNeeded();
+        String url = base + path + (path.contains("?") ? "&" : "?") + "token=" + token;
+        return request("DELETE", url, null);
     }
 
     private static void ensureIfNeeded() throws Exception {
