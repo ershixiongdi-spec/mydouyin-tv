@@ -90,6 +90,12 @@ public class MainActivity extends Activity {
         String id, label, accent;
     }
 
+    private static final int REQ_LOGIN = 91;
+    /** 已经为哪个「平台/栏目」自动弹过扫码页，避免来回切栏目反复弹 */
+    private String autoLoginKey = "";
+    /** 这个平台不支持扫码时的说明（卡片被按下时原样提示） */
+    private String authNote = "";
+
     static final class Channel {
         String id, title, kind, filter;
     }
@@ -721,6 +727,22 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_LOGIN) {
+            if (res == RESULT_OK) {
+                // 扫码成功：把「我的」重新拉一遍，这次核心会带登录态
+                autoLoginKey = "";
+                feedRetried = false;
+                loadFeed(true);
+            } else {
+                status.setText("还没登录：按确定可以再扫一次");
+                focusGrid(0);
+            }
+        }
+    }
+
     private void loadFeed(final boolean reset) {
         if (loading || modeIdx < 0) return;
         if (chIdx < 0) {
@@ -785,6 +807,11 @@ public class MainActivity extends Activity {
                             @Override
                             public void run() {
                                 loading = false;
+                                if ("need_login".equals(code)) {
+                                    // 「我的」这类栏目要登录：别甩一句报错，直接给一张扫码登录卡片
+                                    showLoginCard(msg);
+                                    return;
+                                }
                                 cards.clear();
                                 gridIdx = -1;
                                 pendingDown = false;
@@ -1036,11 +1063,95 @@ public class MainActivity extends Activity {
         }, "tvsrc").start();
     }
 
+    /** 需要登录的栏目：摆一张卡片，按确定就进扫码页 */
+    private void showLoginCard(String why) {
+        cards.clear();
+        final Card c = new Card();
+        c.mode = modes.get(modeIdx).id;
+        c.id = "auth:login";
+        c.title = "扫码登录 " + modes.get(modeIdx).label;
+        c.subtitle = why == null || why.length() == 0 ? "手机扫码即可，不用键盘" : why;
+        c.author = "遥控器按确定打开二维码";
+        cards.add(c);
+        gridIdx = -1;
+        pendingDown = false;
+        authNote = "";
+        adapter.notifyDataSetChanged();
+        status.setText("这个栏目要先登录：" + (why == null ? "" : why));
+        focusGrid(0);
+        checkCanQr(c);
+    }
+
+    /**
+     * 不是所有平台都能在电视上扫码（抖音要 WebView，TikTok 要网页）。
+     * 先问核心 /auth/status 的 canQr，能扫就自动弹二维码，不能扫就老老实实说清楚，
+     * 别让用户对着一张空白码发呆。
+     */
+    private void checkCanQr(final Card c) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                boolean can = false;
+                String note = "";
+                try {
+                    JSONObject st = new JSONObject(Bridge.get("/api/v1/auth/status"));
+                    JSONObject all = st.optJSONObject("modes");
+                    JSONObject m = all == null ? null : all.optJSONObject(c.mode);
+                    can = m != null && m.optBoolean("canQr", false);
+                } catch (Throwable t) {
+                    note = "查不到登录方式：" + brief(t);
+                }
+                final boolean ok = can;
+                final String nn = note;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (ok) {
+                            String key = c.mode + "/" + (chIdx >= 0 && chIdx < channels.size()
+                                    ? channels.get(chIdx).id : "");
+                            // 第一次进这个栏目直接把扫码页弹出来，不要让人先去找那张卡片
+                            if (!key.equals(autoLoginKey)) {
+                                autoLoginKey = key;
+                                openLogin();
+                            }
+                            status.setText("这个栏目要先登录，手机扫一下就行");
+                            return;
+                        }
+                        authNote = nn.length() > 0 ? nn
+                                : "这个平台在电视上没法扫码（要 WebView）："
+                                + "先在电脑版登录后用「客厅伴侣」同步，或换个不要登录的栏目看";
+                        status.setText(authNote);
+                        if (cards.size() > 0) {
+                            cards.get(0).subtitle = authNote;
+                            adapter.notifyDataSetChanged();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void openLogin() {
+        final String id = modes.get(modeIdx).id;
+        Intent it = new Intent(this, LoginActivity.class);
+        it.putExtra("mode", id);
+        it.putExtra("label", modes.get(modeIdx).label);
+        startActivityForResult(it, REQ_LOGIN);
+    }
+
     private void openCard(final Card card) {
         openCard(card, false);
     }
 
     private void openCard(final Card card, final boolean retried) {
+        if (card.id.startsWith("auth:login")) {
+            if (authNote != null && authNote.length() > 0) {
+                status.setText(authNote);
+                return;
+            }
+            openLogin();
+            return;
+        }
         // 片源栏里的条目不是影片，而是"添加/启用订阅"
         if (card.id.startsWith("add:") || card.id.startsWith("src:")) {
             applySourceCard(card);

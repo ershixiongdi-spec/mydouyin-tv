@@ -37,7 +37,11 @@ $rFile = Get-ChildItem "$outDir\gen" -Recurse -Filter R.java | ForEach-Object { 
     Where-Object { $_ -notmatch 'bootstrap class path|source value 8|target value 8|已过时|deprecat' }
 if (-not (Test-Path "$outDir\classes\com\b860\tv2\MainActivity.class")) { throw 'javac 编译失败' }
 if (Test-Path "$outDir\dex") { Remove-Item "$outDir\dex\*" -Force -Recurse }
-& "$bt\d8.bat" --min-api 19 --lib $ajar --output "$outDir\dex" (Get-ChildItem "$outDir\classes" -Recurse -Filter *.class | ForEach-Object { $_.FullName })
+# 类一多，d8 的命令行就超 Windows 上限（"The command line is too long"），先打成 jar 再交给 d8
+$classJar = "$outDir\classes.jar"
+if (Test-Path $classJar) { Remove-Item $classJar -Force }
+& "$jdkk\bin\jar.exe" cf $classJar -C "$outDir\classes" .
+& "$bt\d8.bat" --min-api 19 --lib $ajar --output "$outDir\dex" $classJar
 if (-not (Test-Path "$outDir\dex\classes.dex")) { throw 'd8 失败' }
 
 $unsigned = "$outDir\unsigned.apk"

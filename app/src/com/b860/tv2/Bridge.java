@@ -21,7 +21,7 @@ import java.util.Map;
  */
 public final class Bridge {
     private static final String TAG = "TV2";
-    private static final int CORE_VER = 2;
+    private static final int CORE_VER = 3;
 
     private static String base;
     private static String token;
