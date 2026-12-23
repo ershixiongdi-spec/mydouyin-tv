@@ -1260,10 +1260,26 @@ public class MainActivity extends Activity {
                         });
                         return;
                     }
+                    // 片源站点的视频 CDN 偶发抽风（超时/连接被掐），核心标了 action=retry，
+                    // 这里自动重试一次，别让用户只看到"视频流打不开"。
+                    if (err != null && !retried && "retry".equals(err.optString("action", ""))) {
+                        L("play retry: " + err.optString("message", ""));
+                        try {
+                            Thread.sleep(1200);
+                        } catch (InterruptedException ignored) {
+                        }
+                        play(id, routeId, episodeIndex, true);
+                        return;
+                    }
                     final String url = o.optString("streamUrl", "");
                     if (url.length() == 0) {
                         String why = err != null ? err.optString("message", "没有播放地址")
                                 : o.optString("message", "没有播放地址");
+                        if (why.contains("片源里没有找到")) {
+                            why = "这家片源没有这部片，去「片库」翻翻，或换到别的平台看看";
+                        } else if (why.contains("视频流打不开")) {
+                            why = whatStreamFail(why);
+                        }
                         throw new Exception(why);
                     }
                     ui.post(new Runnable() {
@@ -1290,6 +1306,27 @@ public class MainActivity extends Activity {
                 }
             }
         }, "play").start();
+    }
+
+    /** 把"视频流打不开：Get \"https://...\": xxx"翻成人话，别把整条 URL 塞给用户 */
+    private static String whatStreamFail(String raw) {
+        String low = raw.toLowerCase();
+        if (low.contains("deadline exceeded") || low.contains("timeout")) {
+            return "片源的视频服务器没响应（超时），过一会儿再点一次";
+        }
+        if (low.contains("malformed http response") || low.contains("protocol_error") || low.contains("transport connection broken")) {
+            return "片源的视频服务器协议不对（这条线路在 4.4 盒子上连不上），换一条线路或换片";
+        }
+        if (low.contains("403") || low.contains("401")) {
+            return "片源的视频服务器拒绝了请求（403），换一条线路或换片";
+        }
+        if (low.contains("404")) {
+            return "片源的视频地址已经失效（404），换一条线路或换片";
+        }
+        if (low.contains("no such host") || low.contains("lookup")) {
+            return "片源的视频域名解析不到，过一会儿再试";
+        }
+        return "片源的视频流打不开，已自动重试过一次；换一条线路或换片试试";
     }
 
     private static String brief(Throwable t) {

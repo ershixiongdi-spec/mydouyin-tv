@@ -53,9 +53,11 @@ public final class Bridge {
             env.put("SSL_CERT_FILE", ca.getAbsolutePath());
             Log.i(TAG, "core CA " + ca.getAbsolutePath());
         }
-        // 这条网络上的中间设备会把 HTTP/2 帧搞坏（影视片源站点报
-        // stream error: stream ID 1; PROTOCOL_ERROR），强制走 HTTP/1.1。
-        env.put("GODEBUG", "http2client=0");
+        // 注意：不要设 GODEBUG=http2client=0。以前为了绕开 haiwaiKan 的
+        // "stream error: PROTOCOL_ERROR" 关过 HTTP/2，结果非凡(ffzy)的视频 CDN
+        // https://super.ffzy-online6.com/... 在 HTTP/1.1 下直接回 h2 帧
+        // （malformed HTTP response "\x00\x00\x1e\x04..."），影视里就报
+        // "视频流打不开"。这条网络能正常走 h2，保持 Go 默认即可。
         pb.redirectErrorStream(true);
         proc = pb.start();
         final BufferedReader reader = new BufferedReader(new InputStreamReader(proc.getInputStream(), "UTF-8"));
