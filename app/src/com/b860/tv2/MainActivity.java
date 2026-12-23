@@ -73,6 +73,14 @@ public class MainActivity extends Activity {
     private String cursor = "";
     private boolean loading;
     private boolean hasMore;
+    /**
+     * 网格也自己管导航：不再指望 GridView 自己在焦点树里滚。
+     * 4.4 上格子（FrameLayout）抢到焦点后，GridView 的 selection 不再移动，
+     * OnItemSelected 永不触发 —— 表现就是"只能看第一屏，按向下没反应"。
+     */
+    private int gridIdx = -1;
+    /** 按到底行时先把下一页拉回来，回来后再把光标往下挪 */
+    private boolean pendingDown = false;
 
     static final class ModeItem {
         String id, label, accent;
@@ -421,6 +429,7 @@ public class MainActivity extends Activity {
         }
         final int p = Math.max(0, Math.min(pos, cards.size() - 1));
         headMode = false;
+        gridIdx = p;
         grid.setSelection(p);
         grid.requestFocus();
         grid.post(new Runnable() {
@@ -440,6 +449,83 @@ public class MainActivity extends Activity {
         return grid.getPositionForView(f);
     }
 
+    /**
+     * 网格按键：和顶部一样自管，按 index 算目标格，不依赖系统 focus search。
+     * 到底行还有下一页时先拉数据，回来再把光标挪到新行。
+     */
+    private boolean handleGridKey(int code) {
+        if (cards.isEmpty()) {
+            if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                enterHead();
+                return true;
+            }
+            return false;
+        }
+        if (gridIdx < 0 || gridIdx >= cards.size()) {
+            gridIdx = Math.max(0, Math.min(grid.getSelectedItemPosition(), cards.size() - 1));
+        }
+        final int cols = Math.max(1, grid.getNumColumns());
+
+        if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+            moveGrid(-1);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+            moveGrid(1);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_UP) {
+            if (gridIdx < cols) {
+                enterHead();
+            } else {
+                moveGrid(-cols);
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            if (gridIdx + cols <= cards.size() - 1) {
+                moveGrid(cols);
+            } else if (hasMore) {
+                // 已是最后一排：翻页，等数据回来再往下走
+                pendingDown = true;
+                if (!loading) {
+                    status.setText("加载更多…");
+                    loadFeed(false);
+                }
+            } else {
+                L("grid bottom，没有更多了");
+            }
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            if (gridIdx >= 0 && gridIdx < cards.size()) openCard(cards.get(gridIdx));
+            return true;
+        }
+        return false;
+    }
+
+    private void moveGrid(int delta) {
+        if (cards.isEmpty()) return;
+        headMode = false;
+        gridIdx = Math.max(0, Math.min(gridIdx + delta, cards.size() - 1));
+        grid.setSelection(gridIdx);
+        grid.requestFocus();
+        final int p = gridIdx;
+        grid.post(new Runnable() {
+            @Override
+            public void run() {
+                View cell = grid.getChildAt(p - grid.getFirstVisiblePosition());
+                if (cell != null) cell.requestFocus();
+            }
+        });
+        // 快到底就预取下一页，别等按到最后一格才开始转圈
+        if (hasMore && !loading && gridIdx >= cards.size() - grid.getNumColumns()) {
+            loadFeed(false);
+        }
+        L("grid move -> " + gridIdx + "/" + cards.size());
+    }
+
     private void selectChannel(int index) {
         if (index < 0 || index >= channels.size()) return;
         L("selectChannel index=" + index + " chIdx=" + chIdx);
@@ -453,6 +539,8 @@ public class MainActivity extends Activity {
         chIdx = index;
         renderTabs();
         cards.clear();
+        gridIdx = -1;
+        pendingDown = false;
         adapter.notifyDataSetChanged();
         cursor = "";
         hasMore = true;
@@ -520,6 +608,8 @@ public class MainActivity extends Activity {
         channels.clear();
         chIdx = -1;
         cards.clear();
+        gridIdx = -1;
+        pendingDown = false;
         adapter.notifyDataSetChanged();
         status.setText("加载 " + m.label + " …");
         new Thread(new Runnable() {
@@ -602,6 +692,8 @@ public class MainActivity extends Activity {
                             public void run() {
                                 loading = false;
                                 cards.clear();
+                                gridIdx = -1;
+                                pendingDown = false;
                                 adapter.notifyDataSetChanged();
                                 status.setText("该栏目需要额外条件：" + msg);
                             }
@@ -639,6 +731,17 @@ public class MainActivity extends Activity {
                             if (!cards.isEmpty() && !headMode && !grid.hasFocus()
                                     && focusedGridPos() < 0) {
                                 focusGrid(0);
+                            }
+                            if (pendingDown) {
+                                pendingDown = false;
+                                final int cols = Math.max(1, grid.getNumColumns());
+                                final int target = Math.min(gridIdx + cols, cards.size() - 1);
+                                if (target > gridIdx) {
+                                    // 新的一页到了，光标继续往下走，用户感觉不到停顿
+                                    moveGrid(target - gridIdx);
+                                } else {
+                                    L("到底了：没有更多行可去");
+                                }
                             }
                             L("feed done cards=" + cards.size() + " headMode=" + headMode
                                     + " chIdx=" + chIdx + " headIdx=" + headIdx);
@@ -864,7 +967,14 @@ public class MainActivity extends Activity {
                 if (handleHeadKey(code)) return true;
             }
         } else if (e.getAction() == KeyEvent.ACTION_DOWN) {
-            L("grid key " + e.getKeyCode() + " headMode=" + headMode);
+            int code = e.getKeyCode();
+            L("grid key " + code + " headMode=" + headMode);
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                    || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                    || code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER
+                    || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                if (handleGridKey(code)) return true;
+            }
         }
         return super.dispatchKeyEvent(e);
     }

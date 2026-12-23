@@ -20,16 +20,14 @@ adb install -r mydouyin.apk     # 包名 com.b860.tv2，应用名 MyDouyin
 装前建议先校验，避免代理/镜像改包：
 
 ```bash
-curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.31-box/SHA256SUMS
-curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.31-box/mydouyin.apk
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.32-box/SHA256SUMS
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.32-box/mydouyin.apk
 sha256sum -c SHA256SUMS
 ```
 
-`v0.3.31-box` 的 apk：12,972,626 字节，SHA-256 `e0d6480ca805d4259a3be0f59327e005c17b940029d2dbe1f0fad0dc1d03d44c`
+`v0.3.32-box` 的 apk：12,972,626 字节，SHA-256 `9d76154c78d733a9d9fe682519052493b399e07e1479bafb1f4e92afc9d63e15`
 
-> 本版两处改动：① 遥控器左右键选不到顶部栏目（数据回包抢焦点、栏目重建丢焦点、栏目无聚焦高亮、焦点落在网格容器上），
-> 现在顶部导航由 Activity 自管状态机 + 自绘高亮，12 个平台逐个实测通过；② **换网络后所有平台都刷不出来**（核心只认 `/system/etc/resolv.conf`，
-> 里面是旧网络的 DNS），新增 `DnsSync` 冷启动 + 网络变化时自动重写该文件并带公共 DNS 兜底。详见 `docs/使用说明.md`。
+> 本版两处改动：① **网格只能看第一屏**——翻页挂在 GridView 的 OnItemSelected 上，而焦点被格子抢走后回调永不触发；现改为自管 `gridIdx` 状态机，走到最后一排按 ↓ 自动拉下一页并把光标挪到新行（抖音 8→38、红果 18→35 实测）；② 换网络后所有平台刷不出内容（resolv.conf 里是旧 DNS），App 侧 `DnsSync` + 盒子 root 守护 `b860_dnswatch.sh` 双保险。详见 `docs/使用说明.md`。
 
 ## 遥控器操作
 
@@ -38,7 +36,9 @@ sha256sum -c SHA256SUMS
 | 顶部栏目行 | ← → | 逐个栏目移动，光标移动到哪一格就在哪一格显示高亮 |
 | 顶部栏目行 | 确定 | 切到该栏目；光标在左上平台按钮（`MYDOUYIN`）上时 = 打开平台菜单 |
 | 顶部栏目行 | ↓ | 进卡片网格（网格为空则留在栏目行） |
+| 卡片网格 | ← → | 同一排内逐个移动 |
 | 卡片网格 | ↑（顶行） / 返回 | 回到栏目行，定位在当前栏目 |
+| 卡片网格 | ↓（最后一排） | 自动加载下一页并把光标挪到新行 |
 | 栏目行最左 | ← | 回到平台按钮，再按确定换平台 |
 
 ## 能力
