@@ -157,7 +157,8 @@ public class MainActivity extends Activity {
         LinearLayout head = new LinearLayout(this);
         head.setOrientation(LinearLayout.HORIZONTAL);
         head.setGravity(Gravity.CENTER_VERTICAL);
-        head.setPadding(dp(24), dp(14), dp(24), dp(6));
+        // 上下都留等量留白，高度固定：各平台栏目多少不同、字高不同，顶栏高度也不许变
+        head.setPadding(dp(24), 0, dp(24), 0);
 
         modeBtn = new Button(this);
         modeBtn.setText("加载中…");
@@ -187,15 +188,24 @@ public class MainActivity extends Activity {
         tabScroll.addView(tabRow, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        // 顶栏固定 76dp：比原来"内容撑多高就多高"稳，栏目 5 个还是 12 个都一样高
         root.addView(head, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(76)));
+
+        // 顶栏和网格之间一条 1px 分隔线：既划清边界，也避免海报视觉上"顶到"菜单
+        View divider = new View(this);
+        divider.setBackgroundColor(0xFF23232E);
+        root.addView(divider, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, dp(1))));
 
         grid = new GridView(this);
         grid.setNumColumns(3);
         grid.setHorizontalSpacing(dp(14));
         grid.setVerticalSpacing(dp(16));
-        grid.setPadding(dp(24), dp(6), dp(24), dp(6));
-        grid.setClipToPadding(false);
+        // 顶部留 12dp 空气，并且 clipToPadding=true：
+        // 否则滚动时上半行会画进 padding 里，紧贴着菜单栏，看着就像被菜单栏压住了
+        grid.setPadding(dp(24), dp(12), dp(24), dp(14));
+        grid.setClipToPadding(true);
         grid.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         adapter = new CardAdapter();
         grid.setAdapter(adapter);
@@ -438,6 +448,7 @@ public class MainActivity extends Activity {
                 int idx = p - grid.getFirstVisiblePosition();
                 View cell = grid.getChildAt(idx);
                 if (cell != null) cell.requestFocus();
+                snapRowToTop();
             }
         });
     }
@@ -517,6 +528,7 @@ public class MainActivity extends Activity {
             public void run() {
                 View cell = grid.getChildAt(p - grid.getFirstVisiblePosition());
                 if (cell != null) cell.requestFocus();
+                snapRowToTop();
             }
         });
         // 快到底就预取下一页，别等按到最后一格才开始转圈
@@ -524,6 +536,26 @@ public class MainActivity extends Activity {
             loadFeed(false);
         }
         L("grid move -> " + gridIdx + "/" + cards.size());
+    }
+
+    /**
+     * 把当前行贴齐网格顶部。系统为了让"焦点格"露出来只会滚最小距离，
+     * 结果上半行卡在菜单栏下面半截——看着就像菜单栏压住了节目。
+     */
+    private void snapRowToTop() {
+        if (grid == null || cards.isEmpty()) return;
+        final int cols = Math.max(1, grid.getNumColumns());
+        final int rowStart = (Math.max(0, gridIdx) / cols) * cols;
+        grid.post(new Runnable() {
+            @Override
+            public void run() {
+                View v = grid.getChildAt(rowStart - grid.getFirstVisiblePosition());
+                if (v == null) return;
+                int dy = v.getTop() - grid.getPaddingTop();
+                // 只修"被切掉一部分"的行；整行已经对齐就别动，免得画面抖
+                if (dy > 0 && dy < v.getHeight()) grid.smoothScrollBy(dy, 110);
+            }
+        });
     }
 
     private void selectChannel(int index) {
@@ -1108,8 +1140,10 @@ public class MainActivity extends Activity {
             meta.setSingleLine(true);
             info.addView(meta);
 
+            // 高度交给内容自己算：原来写死 210dp，比实际内容高 30dp，
+            // 每张卡下面都多出一截空白，看着像卡片被压扁、行距忽大忽小
             cell.setLayoutParams(new android.widget.AbsListView.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(210)));
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             return cell;
         }
     }

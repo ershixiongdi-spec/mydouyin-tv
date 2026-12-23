@@ -20,14 +20,16 @@ adb install -r mydouyin.apk     # 包名 com.b860.tv2，应用名 MyDouyin
 装前建议先校验，避免代理/镜像改包：
 
 ```bash
-curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.32-box/SHA256SUMS
-curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.32-box/mydouyin.apk
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.33-box/SHA256SUMS
+curl -LO https://github.com/ershixiongdi-spec/mydouyin-tv/releases/download/v0.3.33-box/mydouyin.apk
 sha256sum -c SHA256SUMS
 ```
 
-`v0.3.32-box` 的 apk：12,972,626 字节，SHA-256 `9d76154c78d733a9d9fe682519052493b399e07e1479bafb1f4e92afc9d63e15`
+`v0.3.33-box` 的 apk：12,972,626 字节，SHA-256 `f377cb03f26254f166c9699d7e247cc6cb05844e812dde661e6d3cc9b25a1a4e`
 
-> 本版两处改动：① **网格只能看第一屏**——翻页挂在 GridView 的 OnItemSelected 上，而焦点被格子抢走后回调永不触发；现改为自管 `gridIdx` 状态机，走到最后一排按 ↓ 自动拉下一页并把光标挪到新行（抖音 8→38、红果 18→35 实测）；② 换网络后所有平台刷不出内容（resolv.conf 里是旧 DNS），App 侧 `DnsSync` + 盒子 root 守护 `b860_dnswatch.sh` 双保险。详见 `docs/使用说明.md`。
+> 旧版（v0.3.32）两处改动：① **网格只能看第一屏**——翻页挂在 GridView 的 OnItemSelected 上，而焦点被格子抢走后回调永不触发；现改为自管 `gridIdx` 状态机，走到最后一排按 ↓ 自动拉下一页并把光标挪到新行（抖音 8→38、红果 18→35 实测）；② 换网络后所有平台刷不出内容（resolv.conf 里是旧 DNS），App 侧 `DnsSync` + 盒子 root 守护 `b860_dnswatch.sh` 双保险。详见 `docs/使用说明.md`。
+
+> 本版（v0.3.33）三处改动：① **顶栏压住节目**——顶栏改成固定 76dp 加 1px 分隔线，网格顶部留 12dp 并且 `clipToPadding=true`，滚动时半截海报不会再画到菜单栏底下；② 卡片高度不再写死 210dp，改由海报+标题自己撑，去掉每张卡底部那截多余的黑；③ 加上 `snapRowToTop()`，按一下就把当前行贴齐网格顶。12 个平台逐个截图核对过，顶栏高度与留白一致。上一版的网格翻页（自管 `gridIdx`）和 DNS 自愈都在。详见 `docs/使用说明.md`。
 
 ## 遥控器操作
 
